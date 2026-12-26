@@ -96,7 +96,7 @@ def enforce_one_day_signin_expiry(user_id):
             last_active = datetime.fromisoformat(saved_value.replace("Z", "+00:00"))
             if last_active.tzinfo is None:
                 last_active = last_active.replace(tzinfo=timezone.utc)
-            if now - last_active >= timedelta(minutes=1):
+            if now - last_active >= timedelta(days=1):
                 st.logout()
                 return
 
