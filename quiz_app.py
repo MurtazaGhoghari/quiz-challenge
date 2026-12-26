@@ -74,7 +74,7 @@ def current_identity():
 
 
 def enforce_one_day_signin_expiry(user_id):
-    """Log a player out if their saved sign-in activity is at least 24 hours old."""
+    """Log a player out after the configured period without visiting the app."""
     if not user_id:
         return
 
@@ -82,7 +82,7 @@ def enforce_one_day_signin_expiry(user_id):
     cache_key = f"auth_activity_checked_{user_id}"
     last_check = st.session_state.get(cache_key)
 
-    # Avoid a database request on every Streamlit rerun (the quiz timer reruns often).
+    # Avoid querying Supabase on every Streamlit rerun.
     if isinstance(last_check, datetime) and (now - last_check).total_seconds() < 60:
         return
 
@@ -96,11 +96,20 @@ def enforce_one_day_signin_expiry(user_id):
             last_active = datetime.fromisoformat(saved_value.replace("Z", "+00:00"))
             if last_active.tzinfo is None:
                 last_active = last_active.replace(tzinfo=timezone.utc)
-            if now - last_active >= timedelta(days=1):
+
+            # TEMPORARY TEST: one minute. Change to timedelta(days=1) after testing.
+            if now - last_active >= timedelta(minutes=1):
+                # Refresh the record before logout so the next Google sign-in
+                # starts a fresh inactivity period instead of immediately looping.
+                db().table("auth_activity").upsert({
+                    "user_id": user_id,
+                    "last_active_at": now.isoformat()
+                }, on_conflict="user_id").execute()
+                st.session_state.pop(cache_key, None)
                 st.logout()
                 return
 
-    # First sign-in creates the activity record. Later visits refresh it.
+    # First sign-in creates the activity record. Visits refresh it at most once per minute.
     db().table("auth_activity").upsert({
         "user_id": user_id,
         "last_active_at": now.isoformat()
