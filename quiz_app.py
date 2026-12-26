@@ -5,7 +5,7 @@ import random
 import time
 import json
 import hashlib
-from datetime import datetime, date, timezone
+from datetime import datetime, date, timezone, timedelta
 from supabase import create_client
 
 # ============================================================
@@ -71,6 +71,41 @@ def current_identity():
     if not is_logged_in():
         return None, "Guest", None
     return st.user["sub"], st.user.get("name", "Player"), st.user.get("email")
+
+
+def enforce_one_day_signin_expiry(user_id):
+    """Log a player out if their saved sign-in activity is at least 24 hours old."""
+    if not user_id:
+        return
+
+    now = datetime.now(timezone.utc)
+    cache_key = f"auth_activity_checked_{user_id}"
+    last_check = st.session_state.get(cache_key)
+
+    # Avoid a database request on every Streamlit rerun (the quiz timer reruns often).
+    if isinstance(last_check, datetime) and (now - last_check).total_seconds() < 60:
+        return
+
+    activity = db().table("auth_activity").select("last_active_at").eq(
+        "user_id", user_id
+    ).limit(1).execute().data or []
+
+    if activity:
+        saved_value = activity[0].get("last_active_at")
+        if saved_value:
+            last_active = datetime.fromisoformat(saved_value.replace("Z", "+00:00"))
+            if last_active.tzinfo is None:
+                last_active = last_active.replace(tzinfo=timezone.utc)
+            if now - last_active >= timedelta(days=1):
+                st.logout()
+                return
+
+    # First sign-in creates the activity record. Later visits refresh it.
+    db().table("auth_activity").upsert({
+        "user_id": user_id,
+        "last_active_at": now.isoformat()
+    }, on_conflict="user_id").execute()
+    st.session_state[cache_key] = now
 
 def safe_error(label, error):
     st.error(f"{label}: {error}")
@@ -642,6 +677,11 @@ def render_results(user_id, display_name, email):
 ensure_state()
 page_header()
 user_id, player_name, player_email = current_identity()
+if user_id is not None:
+    enforce_one_day_signin_expiry(user_id)
+    # st.logout() reruns the app; this also keeps later code from treating the user as signed in.
+    if not is_logged_in():
+        user_id, player_name, player_email = current_identity()
 
 # Guest and signed-in access are both allowed. The public leaderboard is always available.
 if user_id is None and not st.session_state.guest_mode:
